@@ -303,25 +303,65 @@ class VerifikasiPembayaranResource extends Resource
                     ->label('Download Invoice')
                     ->icon('heroicon-o-document-arrow-down')
                     ->color('primary')
-                    ->action(function (VerifikasiPembayaran $record): ?BinaryFileResponse {
-                        $controller = new \App\Http\Controllers\VerifikasiPembayaranController();
+                    ->visible(fn(VerifikasiPembayaran $record): bool => $record->status === 'diterima')
+                    ->action(function (VerifikasiPembayaran $record): BinaryFileResponse {
+                        // Ambil data validasi penerimaan yang terkait langsung via query
+                        $validasiPenerimaan = \App\Models\ValidasiPenerimaan::where('verifikasi_pembayaran_id', $record->id)->first();
 
-                        // Ambil data validasi penerimaan yang terkait
-                        $validasiPenerimaan = $record->validasiPenerimaan;
-
-                        // Jika validasi penerimaan tidak ditemukan, tampilkan peringatan
+                        // Jika validasi penerimaan tidak ditemukan, buat otomatis karena status sudah diterima
                         if (!$validasiPenerimaan) {
-                            \Filament\Notifications\Notification::make()
-                                ->title('Peringatan')
-                                ->body('Anda harus memverifikasi pembayaran terlebih dahulu sebelum mengunduh invoice.')
-                                ->warning()
-                                ->send();
-
-                            return null; // Tidak melanjutkan proses
+                            $validasiPenerimaan = \App\Models\ValidasiPenerimaan::create([
+                                'verifikasi_pembayaran_id' => $record->id,
+                                'status' => 'belum_di_validasi',
+                            ]);
+                            // Refresh untuk mendapatkan kode_unik yang di-generate di boot creating
+                            $validasiPenerimaan->refresh();
                         }
 
-                        // Unduh invoice menggunakan controller
-                        return $controller->downloadInvoice($record);
+                        // Ambil kode unik dari validasi penerimaan
+                        $kodeUnik = $validasiPenerimaan->kode_unik;
+
+                        // Siapkan data untuk PDF
+                        $penerima = $record->penerima;
+                        $jurusan = $penerima->jurusan ? $penerima->jurusan->nama_jurusan : 'N/A';
+                        $meja = $penerima->jurusan ? ($penerima->jurusan->meja_pengambilan ?? 'N/A') : 'N/A';
+
+                        $data = [
+                            'nomor_transaksi' => $record->kode_transaksi ?? random_int(100000, 999999),
+                            'tanggal_pembayaran' => now()->format('Y-m-d'),
+                            'nik' => $penerima->nik,
+                            'nama' => $penerima->nama,
+                            'jurusan' => $jurusan,
+                            'email' => $penerima->email,
+                            'no_telpon' => $penerima->no_telpon,
+                            'meja' => $meja,
+                            'kode_unik' => $kodeUnik,
+                        ];
+
+                        // Generate PDF filename and path
+                        $pdfFilename = 'invoice_' . $penerima->nik . '_' . now()->timestamp . '.pdf';
+                        $pdfFolder = 'invoices';
+
+                        // Ensure the directory exists
+                        Storage::disk('public')->makeDirectory($pdfFolder);
+
+                        // Path for saving PDF
+                        $pdfPath = storage_path('app/public/' . $pdfFolder . '/' . $pdfFilename);
+
+                        // Generate PDF using the controller method
+                        $controller = new \App\Http\Controllers\VerifikasiPembayaranController();
+                        $controller->generatePDF($data, $pdfPath);
+
+                        // Check if file was created successfully
+                        if (!file_exists($pdfPath)) {
+                            \Log::error('Gagal membuat PDF invoice: ' . $pdfPath);
+                            throw new \Exception('Gagal membuat PDF invoice');
+                        }
+
+                        // Return the PDF for download
+                        return response()->download($pdfPath, $pdfFilename, [
+                            'Content-Type' => 'application/pdf',
+                        ]);
                     }),
 
                 Tables\Actions\DeleteAction::make()

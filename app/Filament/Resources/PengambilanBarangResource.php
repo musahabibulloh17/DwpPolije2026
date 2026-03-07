@@ -13,6 +13,7 @@ use Carbon\Carbon;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\PengambilanBarangExport;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Builder;
 
 class PengambilanBarangResource extends Resource
 {
@@ -86,7 +87,25 @@ class PengambilanBarangResource extends Resource
                         'belum_diambil' => 'Belum Diambil',
                     ])
                     ->label('Filter Berdasarkan Status')
-                    ->placeholder('Semua Status')
+                    ->placeholder('Semua Status'),
+                Tables\Filters\SelectFilter::make('meja_pengambilan')
+                    ->label('Filter Berdasarkan Meja')
+                    ->placeholder('Semua Meja')
+                    ->options(function () {
+                        return \App\Models\Jurusan::whereNotNull('meja_pengambilan')
+                            ->orderBy('meja_pengambilan')
+                            ->distinct()
+                            ->pluck('meja_pengambilan', 'meja_pengambilan')
+                            ->mapWithKeys(fn($value) => [$value => 'Meja ' . $value])
+                            ->toArray();
+                    })
+                    ->query(function (Builder $query, array $data) {
+                        if (!empty($data['value'])) {
+                            $query->whereHas('validasiPenerimaan.verifikasiPembayaran.penerima.jurusan', function ($q) use ($data) {
+                                $q->where('meja_pengambilan', $data['value']);
+                            });
+                        }
+                    }),
             ])
             ->actions([
                 Action::make('konfirmasi_pengambilan')
