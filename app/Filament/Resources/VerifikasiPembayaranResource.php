@@ -19,8 +19,6 @@ use Illuminate\Support\HtmlString;
 use Illuminate\Database\Eloquent\Builder;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Http\Controllers\VerifikasiPembayaranController;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
-//use App\Filament\Resources\Storage;
 use Illuminate\Support\Facades\Storage;
 use FPDF;
 
@@ -221,42 +219,32 @@ class VerifikasiPembayaranResource extends Resource
                     ->label('Download bukti pembayaran')
                     ->icon('heroicon-o-document-arrow-down')
                     ->color('primary')
-                    ->action(function (VerifikasiPembayaran $record): BinaryFileResponse {
-                        // Generate PDF filename and path
+                    ->action(function (VerifikasiPembayaran $record) {
                         $pdfFilename = 'bukti_pembayaran_' . $record->penerima->nik . '_' . now()->timestamp . '.pdf';
                         $pdfFolder = 'invoices';
 
-                        // Ensure the directory exists
                         Storage::disk('public')->makeDirectory($pdfFolder);
 
-                        // Path for saving PDF
                         $pdfPath = storage_path('app/public/' . $pdfFolder . '/' . $pdfFilename);
 
-                        // Set up data variables
                         $jurusan = $record->penerima->jurusan ? $record->penerima->jurusan->nama_jurusan : 'N/A';
                         $currentTime = now()->format('d-m-Y H:i:s');
-                        $transactionCode = $record->kode_transaksi ?? rand(1000000, 9999999);
+                        $transactionCode = $record->nomor_transaksi;
 
-                        // Create PDF with FPDF
                         $pdf = new FPDF();
                         $pdf->AddPage();
 
-                        // Add background image
                         $backgroundPath = public_path('images/buktipembayaran.png');
                         if (file_exists($backgroundPath)) {
                             $pdf->Image($backgroundPath, 0, 0, 210, 297);
-                        } else {
-                            \Log::error("Background image tidak ditemukan di: " . $backgroundPath);
                         }
 
                         $marginLeft = 20;
 
-                        // Document title
                         $pdf->SetFont('Arial', 'B', 16);
                         $pdf->Cell(0, 10, '', 0, 1, 'C');
                         $pdf->Ln(65);
 
-                        // Transaction information
                         $pdf->SetX($marginLeft);
                         $pdf->SetFont('Arial', 'B', 15);
                         $pdf->Cell(50, 10, 'Nomor Transaksi:', 0);
@@ -282,19 +270,12 @@ class VerifikasiPembayaranResource extends Resource
                         $pdf->Cell(0, 10, $jurusan, 0, 1);
 
                         $pdf->Ln(10);
-
-
-                        // Save PDF
                         $pdf->Output('F', $pdfPath);
 
-                        // Check if file was created successfully
-                        if (!file_exists($pdfPath)) {
-                            \Log::error('Gagal membuat PDF: ' . $pdfPath);
-                            throw new \Exception('Gagal membuat PDF');
-                        }
-
-                        // Return the PDF for download
-                        return response()->download($pdfPath, $pdfFilename, [
+                        return response()->streamDownload(function () use ($pdfPath) {
+                            echo file_get_contents($pdfPath);
+                            @unlink($pdfPath);
+                        }, $pdfFilename, [
                             'Content-Type' => 'application/pdf',
                         ]);
                     }),
@@ -303,25 +284,53 @@ class VerifikasiPembayaranResource extends Resource
                     ->label('Download Invoice')
                     ->icon('heroicon-o-document-arrow-down')
                     ->color('primary')
-                    ->action(function (VerifikasiPembayaran $record): ?BinaryFileResponse {
-                        $controller = new \App\Http\Controllers\VerifikasiPembayaranController();
+                    ->visible(fn (VerifikasiPembayaran $record): bool => $record->status === 'diterima')
+                    ->action(function (VerifikasiPembayaran $record) {
+                        try {
+                            // Gunakan firstOrCreate agar data lama yang belum punya ValidasiPenerimaan
+                            // dibuat sekali saja, dan selanjutnya selalu pakai yang sudah ada
+                            $validasiPenerimaan = \App\Models\ValidasiPenerimaan::firstOrCreate(
+                                ['verifikasi_pembayaran_id' => $record->id],
+                                ['status' => 'belum_di_validasi']
+                            );
 
-                        // Ambil data validasi penerimaan yang terkait
-                        $validasiPenerimaan = $record->validasiPenerimaan;
+                            $controller = new VerifikasiPembayaranController();
+                            $kodeUnik = $validasiPenerimaan->kode_unik;
+                            $penerima = $record->penerima;
 
-                        // Jika validasi penerimaan tidak ditemukan, tampilkan peringatan
-                        if (!$validasiPenerimaan) {
+                            $data = [
+                                'nomor_transaksi' => $record->nomor_transaksi,
+                                'tanggal_pembayaran' => $validasiPenerimaan->created_at ? $validasiPenerimaan->created_at->format('Y-m-d') : now()->format('Y-m-d'),
+                                'nik' => $penerima->nik,
+                                'nama' => $penerima->nama,
+                                'jurusan' => $penerima->jurusan->nama_jurusan ?? 'N/A',
+                                'email' => $penerima->email,
+                                'no_telpon' => $penerima->no_telpon,
+                                'meja' => $penerima->jurusan->meja_pengambilan ?? 'N/A',
+                                'kode_unik' => $kodeUnik,
+                            ];
+
+                            $pdfPath = storage_path('app/temp_invoice_' . $kodeUnik . '_' . now()->timestamp . '.pdf');
+                            $controller->generatePDF($data, $pdfPath);
+                            $pdfFilename = 'invoice_' . $penerima->nik . '.pdf';
+
+                            if (!file_exists($pdfPath)) {
+                                throw new \Exception('Gagal membuat file PDF invoice.');
+                            }
+
+                            return response()->streamDownload(function () use ($pdfPath) {
+                                readfile($pdfPath);
+                                @unlink($pdfPath);
+                            }, $pdfFilename, [
+                                'Content-Type' => 'application/pdf',
+                            ]);
+                        } catch (\Exception $e) {
                             \Filament\Notifications\Notification::make()
-                                ->title('Peringatan')
-                                ->body('Anda harus memverifikasi pembayaran terlebih dahulu sebelum mengunduh invoice.')
-                                ->warning()
+                                ->title('Error')
+                                ->body('Gagal membuat invoice: ' . $e->getMessage())
+                                ->danger()
                                 ->send();
-
-                            return null; // Tidak melanjutkan proses
                         }
-
-                        // Unduh invoice menggunakan controller
-                        return $controller->downloadInvoice($record);
                     }),
 
                 Tables\Actions\DeleteAction::make()

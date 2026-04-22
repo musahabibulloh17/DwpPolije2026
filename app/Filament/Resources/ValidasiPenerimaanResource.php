@@ -74,7 +74,23 @@ class ValidasiPenerimaanResource extends Resource
                         'belum_di_validasi' => 'Belum di validasi',
                     ])
                     ->label('Filter Berdasarkan Status')
-                    ->placeholder('Semua Status')
+                    ->placeholder('Semua Status'),
+                Tables\Filters\SelectFilter::make('meja_pengambilan')
+                    ->label('Filter Berdasarkan Meja')
+                    ->placeholder('Semua Meja')
+                    ->options([
+                        '1' => 'Meja 1',
+                        '2' => 'Meja 2',
+                        '3' => 'Meja 3',
+                        '4' => 'Meja 4',
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        return $query->when($data['meja_pengambilan'] ?? null, function (Builder $query, $meja) {
+                            $query->whereHas('verifikasiPembayaran.penerima.jurusan', function (Builder $q) use ($meja) {
+                                $q->where('meja_pengambilan', $meja);
+                            });
+                        });
+                    }),
             ])
             ->actions([
                 Action::make('konfirmasi')

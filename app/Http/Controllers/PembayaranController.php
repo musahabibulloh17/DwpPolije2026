@@ -68,7 +68,7 @@ class PembayaranController extends Controller
             ]);
 
             // Simpan atau perbarui verifikasi pembayaran
-            VerifikasiPembayaran::updateOrCreate(
+            $verifikasiPembayaran = VerifikasiPembayaran::updateOrCreate(
                 ['penerima_id' => $penerima->id],
                 [
                     'bukti_pembayaran' => $filename,
@@ -76,8 +76,8 @@ class PembayaranController extends Controller
                 ]
             );
 
-            // Generate nomor transaksi acak antara 1000000 hingga 9999999
-            $transactionCode = rand(1000000, 9999999);
+            // Gunakan nomor transaksi deterministik berdasarkan id record
+            $transactionCode = $verifikasiPembayaran->nomor_transaksi;
 
             // Ambil data tambahan
             $jurusan = $penerima->jurusan ? $penerima->jurusan->nama_jurusan : 'N/A'; // Mengambil nama jurusan dari kolom 'nama_jurusan'

@@ -25,14 +25,13 @@ class VerifikasiPembayaranController extends Controller
             $penerima = $verifikasiPembayaran->penerima;
             $validasiPenerimaan = ValidasiPenerimaan::where('verifikasi_pembayaran_id', $verifikasiPembayaran->id)->first();
             $kodeUnik = $validasiPenerimaan->kode_unik ?? '000000';
-            $nomorTransaksi = random_int(100000, 999999);
-            $tanggalPembayaran = now()->format('Y-m-d');
+            $tanggalPembayaran = $validasiPenerimaan->created_at ? $validasiPenerimaan->created_at->format('Y-m-d') : now()->format('Y-m-d');
 
             // Get meja_pengambilan from jurusan
             $mejaPengambilan = $penerima->jurusan->meja_pengambilan ?? 'N/A';
 
             $data = [
-                'nomor_transaksi' => $nomorTransaksi,
+                'nomor_transaksi' => $verifikasiPembayaran->nomor_transaksi,
                 'tanggal_pembayaran' => $tanggalPembayaran,
                 'nik' => $penerima->nik,
                 'nama' => $penerima->nama,
@@ -286,6 +285,86 @@ class VerifikasiPembayaranController extends Controller
         return $nomor;
     }
 
+    public function downloadBuktiPdf(VerifikasiPembayaran $verifikasiPembayaran)
+    {
+        $record = $verifikasiPembayaran;
+
+        // Generate PDF filename and path
+        $pdfFilename = 'bukti_pembayaran_' . $record->penerima->nik . '_' . now()->timestamp . '.pdf';
+        $pdfFolder = 'invoices';
+
+        // Ensure the directory exists
+        \Illuminate\Support\Facades\Storage::disk('public')->makeDirectory($pdfFolder);
+
+        // Path for saving PDF
+        $pdfPath = storage_path('app/public/' . $pdfFolder . '/' . $pdfFilename);
+
+        // Set up data variables
+        $jurusan = $record->penerima->jurusan ? $record->penerima->jurusan->nama_jurusan : 'N/A';
+        $currentTime = now()->format('d-m-Y H:i:s');
+        $transactionCode = $record->nomor_transaksi;
+
+        // Create PDF with FPDF
+        $pdf = new FPDF();
+        $pdf->AddPage();
+
+        // Add background image
+        $backgroundPath = public_path('images/buktipembayaran.png');
+        if (file_exists($backgroundPath)) {
+            $pdf->Image($backgroundPath, 0, 0, 210, 297);
+        } else {
+            Log::error("Background image tidak ditemukan di: " . $backgroundPath);
+        }
+
+        $marginLeft = 20;
+
+        // Document title
+        $pdf->SetFont('Arial', 'B', 16);
+        $pdf->Cell(0, 10, '', 0, 1, 'C');
+        $pdf->Ln(65);
+
+        // Transaction information
+        $pdf->SetX($marginLeft);
+        $pdf->SetFont('Arial', 'B', 15);
+        $pdf->Cell(50, 10, 'Nomor Transaksi:', 0);
+        $pdf->SetFont('Arial', '', 15);
+        $pdf->Cell(0, 10, $transactionCode, 0, 1);
+
+        $pdf->SetX($marginLeft);
+        $pdf->SetFont('Arial', 'B', 15);
+        $pdf->Cell(50, 10, 'Waktu Transaksi:', 0);
+        $pdf->SetFont('Arial', '', 15);
+        $pdf->Cell(0, 10, $currentTime, 0, 1);
+
+        $pdf->SetX($marginLeft);
+        $pdf->SetFont('Arial', 'B', 15);
+        $pdf->Cell(50, 10, 'Nama:', 0);
+        $pdf->SetFont('Arial', '', 15);
+        $pdf->Cell(0, 10, $record->penerima->nama, 0, 1);
+
+        $pdf->SetX($marginLeft);
+        $pdf->SetFont('Arial', 'B', 15);
+        $pdf->Cell(50, 10, 'Jurusan:', 0);
+        $pdf->SetFont('Arial', '', 15);
+        $pdf->Cell(0, 10, $jurusan, 0, 1);
+
+        $pdf->Ln(10);
+
+        // Save PDF
+        $pdf->Output('F', $pdfPath);
+
+        // Check if file was created successfully
+        if (!file_exists($pdfPath)) {
+            Log::error('Gagal membuat PDF: ' . $pdfPath);
+            abort(500, 'Gagal membuat PDF');
+        }
+
+        // Return the PDF for download
+        return response()->download($pdfPath, $pdfFilename, [
+            'Content-Type' => 'application/pdf',
+        ])->deleteFileAfterSend(true);
+    }
+
     public function downloadInvoice(VerifikasiPembayaran $verifikasiPembayaran)
     {
         // Ambil data validasi penerimaan yang terkait
@@ -302,8 +381,8 @@ class VerifikasiPembayaranController extends Controller
         // Siapkan data untuk PDF
         $penerima = $verifikasiPembayaran->penerima;
         $data = [
-            'nomor_transaksi' => $verifikasiPembayaran->kode_transaksi ?? random_int(100000, 999999),
-            'tanggal_pembayaran' => now()->format('Y-m-d'),
+            'nomor_transaksi' => $verifikasiPembayaran->nomor_transaksi,
+            'tanggal_pembayaran' => $validasiPenerimaan->created_at ? $validasiPenerimaan->created_at->format('Y-m-d') : now()->format('Y-m-d'),
             'nik' => $penerima->nik,
             'nama' => $penerima->nama,
             'jurusan' => $penerima->jurusan->nama_jurusan ?? 'N/A',
